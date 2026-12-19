@@ -31,7 +31,7 @@ from pypdf import PdfReader, PdfWriter
 
 from haven import chat, storage
 from haven import convert as conv
-from haven.media import TEXT_EXT, decode_files, guess_mime, normalize_image, render_pdf_pages  # noqa: F401 (re-exported)
+from haven.media import TEXT_EXT, decode_files, guess_mime, normalize_image, open_image, pdfium_locked, render_pdf_pages  # noqa: F401 (re-exported)
 from haven.providers import keystore, registry
 from haven.providers import ollama as ollama_adapter
 from haven.providers.base import ProviderError, redact
@@ -150,7 +150,7 @@ class Guard:
             return
         # In the desktop window, finished files are kept here and saved via a native Save dialog
         cd = rh.get("content-disposition", "")
-        name = cd.split('filename="')[-1].rstrip('"') if "filename=" in cd else "result"
+        name = disposition_name(cd)
         rid = uuid.uuid4().hex
         RESULTS[rid] = (name, body)
         while len(RESULTS) > 10:
@@ -189,9 +189,43 @@ def stem(name: str) -> str:
     return Path(name or "file").stem or "file"
 
 
+def content_disposition(filename: str) -> str:
+    """attachment header that survives any filename. HTTP headers are latin-1, so a Hindi, emoji or
+    curly-quote name used to crash the tool with a 500. Plain names keep the simple form; others get
+    an ASCII fallback plus the exact UTF-8 name (RFC 6266 filename*)."""
+    import unicodedata
+    from urllib.parse import quote
+
+    safe = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_"
+                   for ch in unicodedata.normalize("NFKD", filename) if not unicodedata.combining(ch))
+    if safe == filename:
+        return f'attachment; filename="{filename}"'
+    p = Path(safe)
+    if not p.stem.strip("_ ."):
+        safe = "file" + p.suffix
+    return f"attachment; filename=\"{safe}\"; filename*=UTF-8''{quote(filename, safe='')}"
+
+
+def disposition_name(cd: str) -> str:
+    """The filename from a Content-Disposition header (exact UTF-8 name preferred), or 'result'."""
+    from urllib.parse import unquote
+
+    m = re.search(r"(?:^|;)\s*filename\*=UTF-8''([^;]+)", cd)
+    if m:
+        name = unquote(m.group(1))
+    else:
+        m = re.search(r'(?:^|;)\s*filename="([^"]*)"', cd)
+        name = m.group(1) if m else ""
+    # no control / bidi characters, nothing Windows refuses in a file name
+    name = re.sub(r'[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]', "", name)
+    name = re.sub(r'[\\/:*?"<>|]', "_", name).rstrip(" .").lstrip(" ")
+    if name.startswith("."):  # only an extension: keep it, so the file still opens
+        name = "result" + name
+    return name or "result"
+
+
 def send_bytes(data: bytes, filename: str, media: str) -> Response:
-    return Response(content=data, media_type=media,
-                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return Response(content=data, media_type=media, headers={"Content-Disposition": content_disposition(filename)})
 
 
 def zip_files(items) -> bytes:
@@ -618,6 +652,8 @@ async def pdf_delete(file: UploadFile = File(...), pages: str = Form(...)):
 
 @app.post("/api/pdf/rotate")
 async def pdf_rotate(file: UploadFile = File(...), angle: int = Form(90), pages: str = Form("")):
+    if angle % 90:
+        raise HTTPException(400, "Pages can only be turned by 90, 180 or 270 degrees")
     r = await read_pdf(file)
     which = set(parse_pages(pages, len(r.pages))) if pages.strip() else set(range(len(r.pages)))
     w = PdfWriter()
@@ -635,6 +671,18 @@ STEPS = [  # (ghostscript dpi, jpeg quality, max image side) - best quality firs
 LEVEL_STEP = {"printer": 1, "ebook": 2, "screen": 5}
 
 
+def _attach_soft_mask(w: PdfWriter, xobj, alpha: Image.Image):
+    """Give a (JPEG) image XObject its transparency back as a Flate-compressed grayscale /SMask."""
+    from pypdf.generic import DecodedStreamObject, NameObject, NumberObject
+
+    m = DecodedStreamObject()
+    m.set_data(alpha.convert("L").tobytes())
+    m.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Image"),
+              NameObject("/Width"): NumberObject(alpha.width), NameObject("/Height"): NumberObject(alpha.height),
+              NameObject("/ColorSpace"): NameObject("/DeviceGray"), NameObject("/BitsPerComponent"): NumberObject(8)})
+    xobj[NameObject("/SMask")] = w._add_object(m.flate_encode())
+
+
 def basic_compress(data: bytes, quality: int, max_side: int) -> bytes:
     """Built-in compression (no Ghostscript): recompress images, then streams.
     Steps that hit something unusual are skipped instead of failing."""
@@ -642,16 +690,32 @@ def basic_compress(data: bytes, quality: int, max_side: int) -> bytes:
         w = PdfWriter(clone_from=PdfReader(io.BytesIO(data)))
     except Exception:
         raise HTTPException(400, "Not a readable PDF (or it is password-protected)")
+    done = set()  # an image shown on several pages is one object: recompress it once
     for page in w.pages:
         try:
             for img in page.images:
                 try:
+                    ref = img.indirect_reference
+                    key = ref.idnum if ref is not None else None
+                    if key in done:
+                        continue
                     im = img.image
-                    if im.mode not in ("RGB", "L"):
+                    alpha = None
+                    if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
+                        im = im.convert("RGBA")
+                        a = im.getchannel("A")
+                        if a.getextrema() != (255, 255):
+                            alpha = a  # really see-through: keep it as a soft mask (flattening lost it, often showing black)
+                        im = im.convert("RGB")
+                    elif im.mode not in ("RGB", "L"):
                         im = im.convert("RGB")
                     if max(im.size) > max_side:
                         im.thumbnail((max_side, max_side))
-                    img.replace(im, quality=quality)
+                    img.replace(im, quality=quality)  # JPEG; RGBA would go to lossless JPEG 2000 and not shrink
+                    if alpha is not None:
+                        _attach_soft_mask(w, img.indirect_reference.get_object(), alpha.resize(im.size))
+                    if key is not None:
+                        done.add(key)
                 except Exception:
                     continue
         except Exception:
@@ -687,8 +751,11 @@ def gs_compress(data: bytes, dpi: int):
     return None
 
 
-def pdf_step(data: bytes, i: int) -> bytes:
-    dpi, q, side = STEPS[i]
+def pdf_step(data: bytes, i, t: float = 0.0) -> bytes:
+    """Compress with STEPS[i], or (t > 0) with settings t of the way from STEPS[i] to STEPS[i + 1]."""
+    a = STEPS[i]
+    b = STEPS[min(i + 1, len(STEPS) - 1)]
+    dpi, q, side = (round(x + (y - x) * t) for x, y in zip(a, b))
     outs = [basic_compress(data, q, side)]
     g = gs_compress(data, dpi)
     if g:
@@ -696,30 +763,56 @@ def pdf_step(data: bytes, i: int) -> bytes:
     return min(outs, key=len)
 
 
-def size_info(before: int, after: int, target: int = 0, note: str = "") -> str:
-    return json.dumps({"before": before, "after": after, "target": target, "note": note})
+def pdf_to_target(data: bytes, target: int):
+    """Smallest step that fits, then refine between it and the step before so the result lands
+    close under the target instead of far below it (less quality lost). Returns (bytes, note)."""
+    best = data
+    for i in range(len(STEPS)):
+        cand = pdf_step(data, i)
+        if len(cand) < len(best):
+            best = cand
+        if len(cand) <= target:
+            break
+    else:
+        return best, "smallest possible"
+    if i == 0:
+        return cand, ""
+    fit, lo, hi = cand, 0.0, 1.0  # t from STEPS[i - 1] (too big) toward STEPS[i] (fits)
+    for _ in range(3):
+        mid = (lo + hi) / 2
+        c2 = pdf_step(data, i - 1, mid)
+        if len(c2) <= target:
+            hi = mid
+            if len(c2) > len(fit):
+                fit = c2
+        else:
+            lo = mid
+    return fit, ""
+
+
+def size_info(before: int, after: int, target: int = 0, note: str = "", each: int = 0) -> str:
+    """X-Info for the result card. target is the size the user asked for (KB x 1024); each > 1 means
+    the target was per file and after is the total of `each` files."""
+    return json.dumps({"before": before, "after": after, "target": target, "note": note, "each": each})
+
+
+def target_bytes(target_kb: int) -> int:
+    """The byte cap actually aimed for. Upload portals usually mean 1 KB = 1000 bytes while Windows
+    shows 1024, so aim under both: 250 KB -> 250,000 bytes."""
+    return max(0, target_kb) * 1000
 
 
 @app.post("/api/pdf/compress")
 async def pdf_compress(file: UploadFile = File(...), level: str = Form("ebook"), target_kb: int = Form(0)):
     data = await file.read()
     target = max(0, target_kb) * 1024
+    cap = target_bytes(target_kb)
     note = ""
+    # CPU-heavy (and Ghostscript): run off the event loop so chat and other requests keep flowing
     if target:
-        best = data
-        out = None
-        for i in range(len(STEPS)):
-            cand = pdf_step(data, i)
-            if len(cand) < len(best):
-                best = cand
-            if len(cand) <= target:
-                out = cand
-                break
-        if out is None:
-            out = best
-            note = "smallest possible"
+        out, note = await asyncio.to_thread(pdf_to_target, data, cap)
     else:
-        out = pdf_step(data, LEVEL_STEP.get(level, 2))
+        out = await asyncio.to_thread(pdf_step, data, LEVEL_STEP.get(level, 2))
     if len(out) >= len(data):
         out, note = data, note or "already as small as it gets"
     resp = send_bytes(out, f"{stem(file.filename)}_compressed.pdf", "application/pdf")
@@ -738,15 +831,17 @@ def _encode_image(im: Image.Image, fmt: str, quality: int) -> bytes:
 
 @app.post("/api/image/compress")
 async def image_compress(files: List[UploadFile] = File(...), level: str = Form("ebook"), target_kb: int = Form(0)):
-    target = max(0, target_kb) * 1024
+    uploads = [(f.filename, await f.read()) for f in files]
+    return await asyncio.to_thread(_image_compress, uploads, level, target_bytes(target_kb), max(0, target_kb) * 1024)
+
+
+def _image_compress(uploads, level: str, target: int, shown_target: int = 0):
     items, tb, ta, notes = [], 0, 0, set()
-    for f in files:
-        raw = await f.read()
+    for filename, raw in uploads:
         try:
-            im = Image.open(io.BytesIO(raw))
-            im.load()
+            im = open_image(raw)
         except Exception:
-            raise HTTPException(400, f"'{f.filename}' is not an image I can read")
+            raise HTTPException(400, f"'{filename}' is not an image I can read")
         if getattr(im, "n_frames", 1) > 1:
             im.seek(0)
         alpha = im.mode in ("RGBA", "LA", "P") and "transparency" in im.info or im.mode in ("RGBA", "LA")
@@ -780,15 +875,15 @@ async def image_compress(files: List[UploadFile] = File(...), level: str = Form(
             if max(work.size) > side:
                 work.thumbnail((side, side), Image.LANCZOS)
             out = _encode_image(work, fmt, q)
-        if len(out) >= len(raw) and ext == ext_of_name(f.filename):
+        if len(out) >= len(raw) and ext == ext_of_name(filename):
             out = raw
         tb, ta = tb + len(raw), ta + len(out)
-        items.append((f"{stem(f.filename)}_compressed.{ext}", out))
+        items.append((f"{stem(filename)}_compressed.{ext}", out))
     if len(items) == 1:
         resp = send_bytes(items[0][1], items[0][0], f"image/{items[0][0].rsplit('.', 1)[-1]}")
     else:
         resp = send_bytes(zip_files(items), "compressed_images.zip", "application/zip")
-    resp.headers["X-Info"] = size_info(tb, ta, target, ", ".join(sorted(notes)))
+    resp.headers["X-Info"] = size_info(tb, ta, shown_target or target, ", ".join(sorted(notes)), each=len(items) if len(items) > 1 else 0)
     return resp
 
 
@@ -799,16 +894,20 @@ def ext_of_name(name: str) -> str:
 
 @app.post("/api/pdf/to-images")
 async def pdf_to_images(file: UploadFile = File(...), fmt: str = Form("png"), dpi: int = Form(150)):
+    return await asyncio.to_thread(_pdf_to_images, await file.read(), file.filename, fmt, dpi)
+
+
+@pdfium_locked
+def _pdf_to_images(data: bytes, filename: str, fmt: str, dpi: int):
     import pypdfium2 as pdfium
 
-    data = await file.read()
     try:
         doc = pdfium.PdfDocument(data)
     except Exception:
         raise HTTPException(400, "Not a readable PDF")
     fmt = "jpeg" if fmt.lower() in ("jpg", "jpeg") else "png"
     ext = "jpg" if fmt == "jpeg" else "png"
-    base, items = stem(file.filename), []
+    base, items = stem(filename), []
     for i in range(len(doc)):
         im = doc[i].render(scale=max(36, min(dpi, 400)) / 72).to_pil()
         buf = io.BytesIO()
@@ -825,8 +924,7 @@ async def pdf_from_images(files: List[UploadFile] = File(...)):
     pages = []
     for f in files:
         try:
-            im = Image.open(io.BytesIO(await f.read()))
-            im.load()
+            im = open_image(await f.read())
         except Exception:
             raise HTTPException(400, f"'{f.filename}' is not an image I can read")
         pages.append(im.convert("RGB"))
@@ -854,8 +952,7 @@ async def image_convert(files: List[UploadFile] = File(...), fmt: str = Form("jp
     items = []
     for f in files:
         try:
-            im = Image.open(io.BytesIO(await f.read()))
-            im.load()
+            im = open_image(await f.read())
         except Exception:
             raise HTTPException(400, f"'{f.filename}' is not an image I can read")
         if max_width and im.width > max_width:
@@ -876,12 +973,16 @@ async def image_convert(files: List[UploadFile] = File(...), fmt: str = Form("jp
 # ---------------- office ----------------
 @app.post("/api/office/to-pdf")
 async def office_to_pdf(file: UploadFile = File(...)):
+    return await asyncio.to_thread(_office_to_pdf, await file.read(), file.filename)
+
+
+def _office_to_pdf(data_in: bytes, filename: str):
     so = libreoffice()
     if not so:
         raise HTTPException(400, "LibreOffice is not installed. Install it (free) and this will work.")
     with tempfile.TemporaryDirectory() as d:
-        src = os.path.join(d, "input" + Path(file.filename or "x.pptx").suffix)
-        Path(src).write_bytes(await file.read())
+        src = os.path.join(d, "input" + Path(filename or "x.pptx").suffix)
+        Path(src).write_bytes(data_in)
         res = subprocess.run([so, "--headless", "--norestore", f"-env:UserInstallation=file:///{d.replace(os.sep, '/')}/lo",
                               "--convert-to", "pdf", "--outdir", d, src],
                              capture_output=True, timeout=300, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -889,7 +990,7 @@ async def office_to_pdf(file: UploadFile = File(...)):
         if not os.path.exists(out):
             raise HTTPException(500, "Conversion failed: " + res.stderr.decode(errors="ignore")[-300:])
         data = Path(out).read_bytes()
-    return send_bytes(data, f"{stem(file.filename)}.pdf", "application/pdf")
+    return send_bytes(data, f"{stem(filename)}.pdf", "application/pdf")
 
 
 # ---------------- convert anything ----------------
@@ -906,8 +1007,8 @@ async def convert_files(files: List[UploadFile] = File(...), to: str = Form(...)
     so = libreoffice()
     items = []
     for f in files:
-        try:
-            items += conv.convert_one(f.filename or "file", await f.read(), to, so)
+        try:  # ffmpeg / LibreOffice can take minutes: keep the event loop free
+            items += await asyncio.to_thread(conv.convert_one, f.filename or "file", await f.read(), to, so)
         except conv.ConvertError as e:
             raise HTTPException(400, str(e))
     name, data = conv.bundle(items)

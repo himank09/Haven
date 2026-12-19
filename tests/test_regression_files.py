@@ -367,3 +367,175 @@ def test_status_and_settings_still_work(client):
     assert {"version", "ollama", "models", "gemini", "ghostscript", "libreoffice", "ffmpeg"} <= set(s)
     g = client.get("/api/settings").json()
     assert {"has_key", "key_hint", "gemini_model", "config_path"} <= set(g)
+
+
+# ---------------- v1.1.1 fixes ----------------
+@pytest.mark.parametrize("name", ["रिपोर्ट.pdf", "report 📄.pdf", "“final”.pdf", "résumé.pdf", "plain.pdf"])
+@pytest.mark.parametrize("desk", [False, True])
+def test_any_filename_works_and_round_trips(client, name, desk):
+    """Non-latin-1 names used to crash every file tool with a 500 (UnicodeEncodeError in the header)."""
+    from haven import server
+
+    r = client.post("/api/pdf/rotate", files=pdf_file(make_pdf(1), name), data={"angle": "90"},
+                    headers={"X-Desk-Store": "1"} if desk else {})
+    assert r.status_code == 200, r.text
+    want = name[:-4] + "_rotated.pdf"
+    got = r.json()["name"] if desk else server.disposition_name(r.headers["content-disposition"])
+    assert got == want
+    if not desk:
+        r.headers["content-disposition"].encode("latin-1")  # header itself must stay latin-1 safe
+
+
+def test_phone_photo_with_exif_rotation_stays_upright(client):
+    """A portrait phone photo is stored landscape + Orientation=6; every image tool must output it portrait."""
+    im = Image.new("RGB", (120, 80), "red")
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", exif=exif)
+    phone = buf.getvalue()
+
+    def upright(data):
+        o = Image.open(io.BytesIO(data))
+        return o.height > o.width and o.getexif().get(0x0112, 1) == 1
+
+    p = PdfReader(io.BytesIO(client.post("/api/pdf/from-images", files=[("files", ("p.jpg", phone))]).content)).pages[0]
+    assert float(p.mediabox.height) > float(p.mediabox.width)
+    assert upright(client.post("/api/image/compress", files=[("files", ("p.jpg", phone))], data={"level": "ebook"}).content)
+    assert upright(client.post("/api/image/convert", files=[("files", ("p.jpg", phone))], data={"fmt": "png"}).content)
+    assert upright(client.post("/api/convert", files=[("files", ("p.jpg", phone))], data={"to": "png"}).content)
+
+
+def test_compress_keeps_transparency_shrinks_lands_near_target_and_rotate_rejects_odd_angles(client, big_pdf):
+    """A photo with a soft mask must still shrink at Balanced (RGBA went to lossless JPEG 2000 and didn't),
+    keep its see-through part, and render that way."""
+    import pypdfium2 as pdfium
+    from pypdf import PdfWriter
+
+    from haven import server
+    from tests.helpers import noisy_image
+
+    rgba = noisy_image(1200, 900).convert("RGBA")
+    mask = Image.new("L", rgba.size, 0)
+    mask.paste(255, (300, 200, 900, 700))
+    rgba.putalpha(mask)
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(image_pdf(1200, 900))))
+    w.pages[0].images[0].replace(rgba)
+    src = io.BytesIO()
+    w.write(src)
+    src = src.getvalue()
+    r = client.post("/api/pdf/compress", files=pdf_file(src), data={"level": "ebook"})
+    assert r.status_code == 200, r.text
+    assert len(r.content) < 0.6 * len(src), (len(src), len(r.content))
+    img = PdfReader(io.BytesIO(r.content)).pages[0].images[0]
+    assert img.indirect_reference.get_object()["/Filter"] == "/DCTDecode"
+    px = img.image.convert("RGBA")
+    assert px.getpixel((2, 2))[3] == 0 and px.getpixel((600, 450))[3] == 255
+    page = pdfium.PdfDocument(r.content)[0].render(scale=0.5).to_pil().convert("RGB")
+    assert min(page.getpixel((3, 3))) > 240  # see-through corner renders as the white page, not black
+
+    # a reachable target lands close under it (and under KB=1000 too, for upload portals)
+    target_kb = max(20, len(big_pdf) // 1024 // 4)
+    r = client.post("/api/pdf/compress", files=pdf_file(big_pdf), data={"target_kb": str(target_kb)})
+    assert len(r.content) <= target_kb * 1000
+    if not server.ghostscript():  # with Ghostscript the size no longer moves smoothly with the setting
+        assert len(r.content) >= 0.7 * target_kb * 1000, (len(r.content), target_kb)
+
+    r = client.post("/api/pdf/rotate", files=pdf_file(make_pdf(1)), data={"angle": "45"})
+    assert r.status_code == 400 and "90" in r.json()["detail"]
+
+
+def test_image_compress_per_file_target_reports_each(client):
+    from tests.helpers import noisy_image
+
+    files = []
+    for i in range(3):
+        b = io.BytesIO()
+        noisy_image(1200, 900, seed=i).save(b, "JPEG", quality=95)
+        files.append(("files", (f"p{i}.jpg", b.getvalue())))
+    r = client.post("/api/image/compress", files=files, data={"target_kb": "60"})
+    assert r.status_code == 200, r.text
+    i = info(r)
+    assert i["each"] == 3 and i["target"] == 60 * 1024 and "smallest" not in i["note"]
+    sizes = [len(b) for b in zip_members(r.content).values()]
+    assert len(sizes) == 3 and max(sizes) <= 60 * 1000
+
+
+def test_desktop_save_keeps_the_file_extension():
+    """The Save dialog had only an "All files" filter and could hand back a path without '.pdf'."""
+    import app
+
+    assert app._save_filter("x_compressed.pdf") == ("PDF file (*.pdf)", "All files (*.*)")
+    assert app._save_filter("result") == ()
+    assert app._keep_extension(r"C:\d\x_compressed", "x_compressed.pdf") == r"C:\d\x_compressed.pdf"
+    assert app._keep_extension(r"C:\d\Mine.PDF", "x.pdf") == r"C:\d\Mine.PDF"
+    assert app._keep_extension(r"C:\d\photo.jpeg", "p_compressed.jpg") == r"C:\d\photo.jpeg"
+    assert app._keep_extension(r"C:\d\v1.2", "a.pdf") == r"C:\d\v1.2.pdf"
+    assert app._keep_extension("C:/d/report.", "report.pdf") == "C:/d/report.pdf"
+    assert app._keep_extension("C:/d/a.tif", "a.tiff") == "C:/d/a.tif"
+
+
+def test_gif_to_webm_and_mp4(client):
+    """GIFs decode as gbrap, which the VP9 encoder refuses unless a pixel format is given."""
+    from haven import convert
+
+    if not convert.ffmpeg_exe():
+        pytest.skip("ffmpeg not available")
+    frames = [Image.new("RGB", (64, 48), (i * 80, 40, 90)).convert("P") for i in range(3)]
+    buf = io.BytesIO()
+    frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=200, loop=0)
+    for to in ("webm", "mp4"):
+        r = client.post("/api/convert", files=[("files", ("anim.gif", buf.getvalue()))], data={"to": to})
+        assert r.status_code == 200, r.text
+        assert r.headers["content-disposition"] == f'attachment; filename="anim.{to}"' and len(r.content) > 100
+
+
+def test_desktop_save_never_silently_overwrites(tmp_path):
+    import app
+
+    (tmp_path / "report.pdf").write_bytes(b"old")
+    assert app._keep_extension(str(tmp_path / "report"), "x.pdf") == str(tmp_path / "report (2).pdf")
+
+
+def test_disposition_name_is_anchored_and_safe():
+    from haven import server
+
+    for raw, want in [("x filename*=UTF-8''evil.pdf", "x filename_=UTF-8''evil.pdf"),
+                      ("a\r\nX-Evil: 1.pdf", "aX-Evil_ 1.pdf"), ("\u202egpj.exe", "gpj.exe"), (".pdf", "result.pdf")]:
+        assert server.disposition_name(server.content_disposition(raw)) == want, raw
+
+
+def test_pdf_renders_in_parallel_threads_do_not_crash():
+    """Tools now run in worker threads; PDFium isn't thread-safe, so every render path shares one lock.
+    Without it, 8 threads crashed the process (SIGSEGV/SIGTRAP) in a stress run."""
+    import threading
+
+    from haven import convert, media, server
+
+    pdf, errs = make_pdf(4), []
+
+    def work(fn):
+        try:
+            for _ in range(5):
+                fn()
+        except Exception as e:  # noqa: BLE001
+            errs.append(repr(e))
+
+    fns = [lambda: server._pdf_to_images(pdf, "a.pdf", "png", 72), lambda: convert._pdf_pages(pdf, "png", "a"),
+           lambda: media.render_pdf_pages(pdf, max_pages=4)]
+    ts = [threading.Thread(target=work, args=(fns[i % 3],)) for i in range(6)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert errs == []
+
+
+def test_phone_mpo_photo_is_turned_upright():
+    """Many phone JPEGs open as MPO (2 frames); they must still honour the EXIF rotation."""
+    from haven.media import open_image
+
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buf = io.BytesIO()
+    Image.new("RGB", (120, 80), "red").save(buf, "MPO", save_all=True, append_images=[Image.new("RGB", (120, 80))], exif=exif)
+    im = open_image(buf.getvalue())
+    assert im.size == (80, 120)

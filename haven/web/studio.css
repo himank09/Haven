@@ -1,0 +1,95 @@
+/* Haven "Studio": tools first. Every file tool is a card on the home screen, cards answer the pointer
+   (lift, light that follows it, icon nudge), work in progress shows a moving bar, results land with a
+   small pop, and dropping a file gets a full-window target. Loaded after ripple.css.
+   All motion is off under prefers-reduced-motion (base stylesheet). */
+
+/* ---------- welcome: readable sentence-case heading instead of all-caps mono ---------- */
+.hero{padding:1rem 0 .9rem}
+.hero h1{font-family:var(--font);font-weight:700;text-transform:none;letter-spacing:-.035em;line-height:1.08;font-size:clamp(1.9rem,3.6vw,2.8rem)}
+.hero p{font-size:1.04rem;color:var(--ink-2);max-width:34rem;margin:.55rem auto 0}
+.stage.empty .hero{margin-top:clamp(1.5rem,7vh,5rem)}
+.stage.empty .dock{margin-bottom:2.5rem}
+.main:has(.stage.empty)::after{opacity:.55}  /* quieter rings: the tools are the focus now */
+
+/* ---------- tool groups ---------- */
+.tiles{display:block;margin-top:1.6rem}
+.cats{display:flex;align-items:center;gap:.35rem;margin-bottom:.8rem}
+.cats .sp{flex:1}
+.cat{height:32px;padding:0 .85rem;border-radius:999px;border:1px solid transparent;background:none;color:var(--ink-2);font-size:.86rem;font-weight:500;
+  display:inline-flex;align-items:center;gap:.4rem;transition:background .2s var(--glide),color .2s,border-color .2s}
+.cat:hover{color:var(--ink);background:color-mix(in srgb,var(--surface) 60%,transparent)}
+.cat[aria-selected=true]{color:var(--ink);background:var(--surface);border-color:var(--line);box-shadow:var(--sh-1)}
+.cat.more{color:var(--ink-3);border-color:var(--line)}
+.cat.more kbd{font:500 .68rem var(--display);color:var(--ink-3);border:1px solid var(--line);border-radius:6px;padding:0 .3rem;margin-left:.15rem}
+
+/* ---------- tool cards: compact, icon left, colour per group ---------- */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:.55rem}
+.tile.tcard{position:relative;isolation:isolate;overflow:hidden;height:auto;min-height:74px;padding:.75rem .8rem;border-radius:16px!important;
+  display:flex;flex-direction:row;align-items:center;gap:.75rem;text-align:left;
+  background:color-mix(in srgb,var(--surface) 72%,transparent);border:1px solid var(--line);box-shadow:var(--sh-1);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  transition:transform .35s var(--spring),box-shadow .3s var(--glide),border-color .25s;
+  animation:cardin .5s var(--glide) both;animation-delay:calc(var(--i,0) * 28ms)}
+.tile.tcard::before{content:"";position:absolute;inset:0;z-index:-1;opacity:0;transition:opacity .3s;
+  background:radial-gradient(240px circle at var(--mx,50%) var(--my,0%),color-mix(in srgb,var(--accent) 16%,transparent),transparent 70%)}
+.tile.tcard:hover,.tile.tcard:focus-visible{transform:translateY(-2px);border-color:color-mix(in srgb,var(--accent) 45%,var(--line));box-shadow:var(--sh-2),var(--glow)}
+.tile.tcard:hover::before,.tile.tcard:focus-visible::before{opacity:1}
+.tile.tcard:active{transform:translateY(0) scale(.985);transition-duration:.1s}
+.tile.tcard .d{width:40px;height:40px;flex:none;border-radius:12px;display:grid;place-items:center;transition:transform .45s var(--spring)}
+.tile.tcard .d svg{width:20px;height:20px}
+.tile.tcard:hover .d{transform:rotate(-8deg) scale(1.08)}
+.tcard .tx{display:flex;flex-direction:column;gap:.05rem;min-width:0;flex:1}
+.tcard b{font-weight:600;font-size:.94rem;color:var(--ink);display:flex;align-items:baseline;gap:.45rem}
+.tcard small{font-size:.79rem;line-height:1.35;color:var(--ink-3)}
+.tcard .tfmt{font:500 .6rem var(--display);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);opacity:.85;margin-top:.15rem}
+@keyframes cardin{from{opacity:0;transform:translateY(10px) scale(.98)}}
+
+/* colour is back on tool icons and result badges: it tells the groups apart at a glance
+   (shadcn.css greys out the shared type tokens, so the groups get their own) */
+:root{--g-pdf:#5b45c9;--g-pdf-bg:#e2dafb;--g-conv:#0d7d70;--g-conv-bg:#cdeee8;--g-office:#a14a07;--g-office-bg:#f8e3c6;--g-ai:#a21c8f;--g-ai-bg:#f4d6ef}
+:root[data-theme=dark]{--g-pdf:#b9aeff;--g-pdf-bg:#241e47;--g-conv:#6fd6c7;--g-conv-bg:#0f2c29;--g-office:#fbbf24;--g-office-bg:#2e2410;--g-ai:#f0a6e8;--g-ai-bg:#341735}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--g-pdf:#b9aeff;--g-pdf-bg:#241e47;--g-conv:#6fd6c7;--g-conv-bg:#0f2c29;--g-office:#fbbf24;--g-office-bg:#2e2410;--g-ai:#f0a6e8;--g-ai-bg:#341735}}
+.tile.tcard .d.c-pdf,.card .badge2.c-pdf{background:var(--g-pdf-bg);color:var(--g-pdf)}
+.tile.tcard .d.c-conv,.card .badge2.c-conv{background:var(--g-conv-bg);color:var(--g-conv)}
+.tile.tcard .d.c-ai,.card .badge2.c-ai{background:var(--g-ai-bg);color:var(--g-ai)}
+.tile.tcard .d.c-office,.card .badge2.c-office{background:var(--g-office-bg);color:var(--g-office)}
+
+/* ---------- work in progress: a moving bar, so a long job never looks stuck ---------- */
+.card{position:relative;overflow:hidden}
+.card.work::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;
+  background:linear-gradient(90deg,transparent,var(--accent),var(--accent-2),transparent);background-size:50% 100%;background-repeat:no-repeat;
+  animation:workbar 1.3s var(--glide) infinite}
+@keyframes workbar{from{background-position:-50% 0}to{background-position:150% 0}}
+/* finished: the badge pops and the size bar grows in */
+.card.done .badge2{animation:pop .5s var(--spring) both}
+.card .bar i{background:var(--accent-grad);animation:barin .9s var(--glide) both}
+@keyframes pop{0%{transform:scale(.6);opacity:0}100%{transform:none;opacity:1}}
+@keyframes barin{from{width:100%}}
+
+/* ---------- drop target: full window, marching outline ---------- */
+.drop{backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.drop .box{border:0;padding:3rem 4rem;transform:scale(.96);transition:transform .35s var(--spring);
+  background:
+    linear-gradient(var(--surface),var(--surface)) padding-box,
+    repeating-linear-gradient(90deg,var(--accent) 0 10px,transparent 10px 18px) top/100% 2px no-repeat border-box,
+    repeating-linear-gradient(90deg,var(--accent) 0 10px,transparent 10px 18px) bottom/100% 2px no-repeat border-box,
+    repeating-linear-gradient(0deg,var(--accent) 0 10px,transparent 10px 18px) left/2px 100% no-repeat border-box,
+    repeating-linear-gradient(0deg,var(--accent) 0 10px,transparent 10px 18px) right/2px 100% no-repeat border-box;
+  border:2px solid transparent}
+.drop.on .box{transform:none;animation:march 1s linear infinite}
+.drop .box .arch{animation:bob 1.4s var(--glide) infinite alternate}
+@keyframes march{to{background-position:0 0,18px 0,-18px 100%,0 -18px,100% 18px}}
+@keyframes bob{to{transform:translateY(-6px)}}
+
+/* ---------- small screens ---------- */
+@media (max-width:640px){
+  .tiles{overflow:visible;-webkit-mask-image:none;mask-image:none;padding-bottom:0}
+  .cats{overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(to right,#000 88%,transparent);mask-image:linear-gradient(to right,#000 88%,transparent)}
+  .cats::-webkit-scrollbar{display:none}
+  .cat{flex:none}
+  .cats .sp,.cat.more kbd{display:none}
+  .grid{grid-template-columns:1fr}
+  .tile.tcard{min-height:64px;padding:.6rem .7rem}
+  .hero h1{font-size:1.75rem}
+}
+.drop .box .arch{background:var(--accent-grad);color:#fff;box-shadow:var(--glow)}

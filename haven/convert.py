@@ -14,6 +14,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from haven.media import pdfium_locked
+
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 IMG_IN = {"jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif", "tif", "tiff", "ico", "avif"}
@@ -96,8 +98,9 @@ def targets(ext: str, has_lo: bool) -> list:
 
 # ---------------- engines ----------------
 def _img(data: bytes, to: str) -> bytes:
-    im = Image.open(io.BytesIO(data))
-    im.load()
+    from haven.media import open_image
+
+    im = open_image(data)
     buf = io.BytesIO()
     if to == "pdf":
         frames = []
@@ -127,6 +130,7 @@ def _img(data: bytes, to: str) -> bytes:
     return buf.getvalue()
 
 
+@pdfium_locked
 def _pdf_pages(data: bytes, to: str, stem: str):
     import pypdfium2 as pdfium
 
@@ -195,9 +199,11 @@ def _ffmpeg(data: bytes, src_ext: str, to: str) -> bytes:
             "mp4": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart",
                     "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"],
             "mov": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"],
-            "mkv": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac"],
+            "mkv": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"],
             "avi": ["-c:v", "mpeg4", "-q:v", "4", "-c:a", "libmp3lame"],
-            "webm": ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "34", "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libopus"],
+            "webm": ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "34", "-deadline", "realtime", "-cpu-used", "8", "-pix_fmt", "yuv420p",
+                     "-c:a", "libopus"],  # GIFs decode as gbrap, which VP9 refuses
             "gif": ["-vf", "fps=12,scale='min(640,iw)':-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse", "-loop", "0"],
         }[to]
         res = subprocess.run([exe, "-hide_banner", "-loglevel", "error", "-y", "-i", src, *a, dst],

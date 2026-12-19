@@ -80,6 +80,35 @@ def _window_size():
         return 1280, 820
 
 
+def _save_filter(name: str) -> tuple:
+    """File-type filter for the Save dialog. pywebview's Windows dialog otherwise gets only "All files
+    (*.*)" and no default extension; the likely cause of saved results losing '.pdf' (inferred from
+    pywebview 6.2 source, not reproduced on Windows). _keep_extension is the backstop either way."""
+    ext = Path(name).suffix.lower().lstrip(".")
+    if not ext.isalnum():
+        return ()
+    return (f"{ext.upper()} file (*.{ext})", "All files (*.*)")
+
+
+SAME_EXT = [{".jpg", ".jpeg"}, {".tif", ".tiff"}, {".htm", ".html"}]
+
+
+def _keep_extension(path: str, name: str) -> str:
+    """Make sure the saved file keeps the result's extension, without silently overwriting a file
+    the dialog never asked about."""
+    want = Path(name).suffix.lower()
+    path = path.rstrip(" .")  # Windows drops trailing dots/spaces anyway
+    have = Path(path).suffix.lower()
+    if not want or have == want or any(have in g and want in g for g in SAME_EXT):
+        return path
+    base, n, fixed = path, 2, path + want
+    while os.path.exists(fixed):  # the dialog only checked the name without the extension
+        fixed = f"{base} ({n}){want}"
+        n += 1
+    print(f"save: dialog returned {path!r} without {want}; saving as {fixed!r}")  # goes to haven.log when windowed
+    return fixed
+
+
 def main():
     _quiet_streams()
     _windows_identity()
@@ -111,10 +140,10 @@ def main():
             name, data = item
             dialog = getattr(getattr(webview, "FileDialog", None), "SAVE", None) or webview.SAVE_DIALOG
             downloads = str(Path.home() / "Downloads")
-            path = window.create_file_dialog(dialog, directory=downloads, save_filename=name)
+            path = window.create_file_dialog(dialog, directory=downloads, save_filename=name, file_types=_save_filter(name))
             if not path:
                 return {"cancelled": True}
-            path = path[0] if isinstance(path, (list, tuple)) else path
+            path = _keep_extension(path[0] if isinstance(path, (list, tuple)) else path, name)
             Path(path).write_bytes(data)
             server.RESULTS.pop(rid, None)
             return {"path": path}

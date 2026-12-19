@@ -36,7 +36,7 @@ I didn't want to keep uploading marksheets, ID scans and work documents to rando
 
 | | |
 |---|---|
-| **PDF tools** | Compress (to a level or an exact size), merge, split, remove or keep pages, rotate, images to PDF, PDF to images, copy text |
+| **PDF tools** | Compress (to a level, or under a size limit like 200 KB), merge, split, remove or keep pages, rotate, images to PDF, PDF to images, copy text |
 | **Image tools** | Compress to a target size; convert between PNG, JPG, WebP, HEIC, BMP, TIFF, GIF and ICO |
 | **Convert anything** | Word, PowerPoint, Excel ↔ PDF; video → MP3 or GIF; audio formats; Markdown, HTML, CSV, JSON |
 | **AI chat** | Any model: Ollama and LM Studio on your PC, or OpenAI, Anthropic, Gemini, OpenRouter, Groq, xAI, DeepSeek, Mistral, Together, Fireworks, Cerebras, Hugging Face and any OpenAI-compatible server |
@@ -44,7 +44,7 @@ I didn't want to keep uploading marksheets, ID scans and work documents to rando
 | **Read your files** | Summaries, key points, practice questions, questions about a PDF with page citations, text from scans and photos |
 | **Writing help** | Fix grammar, make shorter, make professional, turn into an email, translate |
 | **Privacy** | Runs on `127.0.0.1` only, no accounts, no analytics; Privacy Shield for cloud models; keys in Windows Credential Manager |
-| **Comfort** | Saved chats with search, a calm pastel-haze design in light and dark, math and code formatting, keyboard shortcuts, works at any display scaling |
+| **Comfort** | Every tool on the home screen as a card, saved chats with search, a calm pastel-haze design in light and dark, math and code formatting, keyboard shortcuts, works at any display scaling |
 
 <table>
 <tr>
@@ -52,14 +52,14 @@ I didn't want to keep uploading marksheets, ID scans and work documents to rando
 <td width="38%"><img src="docs/img/small-window-light.png" alt="Small window"></td>
 </tr>
 <tr>
-<td>Light and dark themes, or follow Windows. A soft pastel haze with film grain and ripple rings, frosted-glass panels and gentle motion that rests when you're idle.</td>
-<td>Small windows and high display scaling: the sidebar turns into a drawer.</td>
+<td>Light and dark themes, or follow Windows. Tool cards answer the pointer (they lift, and a soft light follows it), work in progress shows a moving bar, and results land with a small pop. Motion turns off if Windows is set to reduce animations.</td>
+<td>Small windows and high display scaling: the sidebar turns into a drawer and the tools stack into one column.</td>
 </tr>
 </table>
 
 ## File tools
 
-Drop a file anywhere on the window (or click the paperclip) and Haven shows the tools that fit it. Every file tool runs on your PC; nothing is uploaded, even when a cloud AI model is selected.
+Every tool is on the home screen as a card, grouped into **PDF**, **Images**, **Convert** and **AI**. Click a card to pick a file, or drop a file anywhere on the window (or click the paperclip) and Haven shows the tools that fit it. Every file tool runs on your PC; nothing is uploaded, even when a cloud AI model is selected.
 
 <table>
 <tr>
@@ -67,8 +67,8 @@ Drop a file anywhere on the window (or click the paperclip) and Haven shows the 
 <td width="50%"><img src="docs/img/compress-result-light.png" alt="Compressed result card"></td>
 </tr>
 <tr>
-<td><b>Compress to an exact size.</b> Pick Balanced, Smallest or Best quality, or type a target like "200 KB" for an upload portal. Quick presets for common limits.</td>
-<td><b>See what you saved.</b> The result shows the size before and after, the percentage saved, and whether it got under your target. If it can't, it says so and gives you the smallest possible file.</td>
+<td><b>Compress under a size limit.</b> Pick Balanced, Smallest or Best quality, or type a target like "200 KB" for an upload portal. Haven aims just under it (and under 200,000 bytes too, for portals that count a KB as 1,000 bytes), so you keep as much quality as the limit allows. Quick presets for common limits.</td>
+<td><b>See what you saved.</b> The result shows the size before and after, the percentage saved, and whether it got under your target. If it can't, that's the first thing it tells you, and you get the smallest possible file.</td>
 </tr>
 </table>
 
@@ -77,9 +77,10 @@ Drop a file anywhere on the window (or click the paperclip) and Haven shows the 
 - **Merge** several PDFs in order. **Split** into one file per page, or by ranges like `1-3, 4-10`.
 - **Remove pages** or **keep pages** (`2, 5-7`, or open ranges like `5-`). **Rotate** all pages or just some.
 - **Images to PDF**, **PDF to images** (PNG or JPG; one page returns an image, many return a zip), and **copy text** from PDFs that have a text layer.
-- Password-protected or damaged files get a clear message instead of an error.
+- Password-protected or damaged files get a clear message instead of an error. Filenames in any language (Hindi, emoji, curly quotes) work, and saved files always keep their extension.
+- Transparent images inside a PDF stay transparent when it's compressed.
 
-**Images:** compress to a target size (transparent images stay transparent), convert between formats, and open iPhone HEIC photos.
+**Images:** compress to a target size (transparent images stay transparent), convert between formats, and open iPhone HEIC photos. Phone photos come out the right way up, even when the camera stored them sideways.
 
 **Convert anything:** pick a file and Haven lists what it can become. Word, Excel and PowerPoint conversions use LibreOffice if it's installed; audio and video use the bundled ffmpeg.
 
@@ -309,7 +310,7 @@ haven/web/           the interface: plain HTML, CSS and JavaScript, no build ste
 
 - **Backend:** Python, FastAPI, httpx, pypdf, pypdfium2, Pillow, SQLite. **Desktop window:** pywebview (Microsoft WebView2).
 - **Interface:** hand-written HTML, CSS and JavaScript on the shadcn/ui design system (ported to plain CSS), with Geist and IBM Plex Mono bundled. A small markdown renderer that never copies HTML from model answers, and KaTeX for math.
-- **Tests:** 554 automated tests: every file tool, every AI provider against fake servers (streaming, errors, cancelling), key handling, citations, the Privacy Shield, security (untrusted model output can't run scripts or load anything), and the interface itself in a real browser, including speed budgets. See [tests/README.md](tests/README.md).
+- **Tests:** 573 automated tests: every file tool, every AI provider against fake servers (streaming, errors, cancelling), key handling, citations, the Privacy Shield, security (untrusted model output can't run scripts or load anything), and the interface itself in a real browser, including speed budgets. See [tests/README.md](tests/README.md).
 
 ```bat
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt

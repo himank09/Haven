@@ -214,9 +214,15 @@ def test_styled_tooltip_replaces_native_title(pg, live, hub):
         pg.wait_for_function("!document.querySelector('.tip').classList.contains('on')", timeout=2000)
 
 
-def test_tools_row_is_one_line_with_more(pg, live, hub):
+def test_home_shows_every_tool_grouped_and_search_opens_palette(pg, live, hub):
     open_app(pg, live)
-    tops = pg.evaluate("[...document.querySelectorAll('#tiles .tile')].map(t => Math.round(t.getBoundingClientRect().top))")
-    assert len(set(tops)) == 1 and len(tops) == 5
+    pg.evaluate("localStorage.removeItem('gridCat')")
+    pg.click("#tiles .cat[data-cat=all]")
+    assert pg.locator("#tiles .tcard").count() == 15
+    assert pg.evaluate("document.querySelector('#scroll').scrollTop") == 0  # home starts at the top, heading visible
+    pg.click("#tiles .cat[data-cat=pdf]")
+    assert pg.locator("#tiles .tcard").count() == 8
+    assert pg.get_attribute("#tiles .cat[data-cat=pdf]", "aria-selected") == "true"
+    pg.click("#tiles .cat[data-cat=all]")
     pg.click("#tiles [data-more]")
     assert pg.is_visible("#pal.on")

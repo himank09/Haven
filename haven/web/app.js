@@ -240,7 +240,7 @@ function pickModel(k){
   const m = minfo(id);
   closePicker(); setModel(id);
   if (m && !m.locked){ useModel(id); toast(m.label); }
-  $('#input').focus();
+  $('#input').focus({preventScroll:true});
 }
 $('#pill').onclick = () => $('#picker').hidden ? openPicker() : closePicker();
 $('#pq').oninput = () => { pk = 0; renderPicker(); };
@@ -306,7 +306,7 @@ $('#cq').oninput = () => {
   const q = sideQ;
   sqT = setTimeout(async () => { try{ const r = await jget('/api/conversations/search?q=' + encodeURIComponent(q)); if (q === sideQ){ searchRes = r.results; renderSide(); } }catch{} }, 40);
 };
-$('#cq').onkeydown = e => { if (e.key === 'Escape'){ $('#cq').value = ''; $('#cq').oninput(); $('#input').focus(); e.stopPropagation(); } };
+$('#cq').onkeydown = e => { if (e.key === 'Escape'){ $('#cq').value = ''; $('#cq').oninput(); $('#input').focus({preventScroll:true}); e.stopPropagation(); } };
 $('#convs').onclick = e => {
   const m = e.target.closest('[data-menu]'); if (m){ e.stopPropagation(); return convMenu(m.dataset.menu, m); }
   const c = e.target.closest('.conv'); if (c && !e.target.closest('input')) openConv(c.dataset.id);
@@ -384,7 +384,7 @@ async function openConv(id){
 function newChat(focus = true){
   S.gen++; S.conv = null; S.editing = null; $('#editing').hidden = true; store.set('conv', '');
   files = []; closeParam(); renderThread(); renderSide(); paintDock(); setBusyUI();
-  if (focus) $('#input').focus();
+  if (focus) $('#input').focus({preventScroll:true});
 }
 $('#b-new').onclick = $('#b-new2').onclick = () => newChat();
 
@@ -507,13 +507,45 @@ function convertTargets(){
 let presetTo = null;
 const FMT_NAME = {docx:'Word', xlsx:'Excel', pptx:'PowerPoint', odt:'ODT', ods:'ODS', odp:'ODP', md:'Markdown', txt:'Text', jpg:'JPG'};
 const fmtLabel = x => FMT_NAME[x] || x.toUpperCase();
-const TILES = [['compress','Compress'],['merge','Merge PDFs'],['convert','Convert'],['summary','Summarise']];
-$('#tiles').innerHTML = TILES.map(([id, label]) => { const a = ACT(id); return `<button class="tile" data-t="${id}"><span class="d c-${a.c}">${ic(a.icon, 19)}</span><b>${label}</b></button>`; }).join('');
-$('#tiles').insertAdjacentHTML('beforeend', `<button class="tile" data-more="1" title="All tools (Ctrl K)"><span class="d" style="background:var(--sunken);color:var(--ink-2)">${ic('more', 19)}</span><b>More tools</b></button>`);
-$$('#tiles .tile').forEach(b => b.onclick = () => b.dataset.more ? openPal() : startTool(b.dataset.t));
+/* Home: every file tool visible as a card, grouped by what you're working with (tools first; chat is one box away) */
+const GRID = [
+  ['pdf', 'compress', 'Compress PDF', 'Shrink to a size limit, like 200 KB', 'PDF'],
+  ['pdf', 'merge', 'Merge PDFs', 'Combine several files into one', 'PDF'],
+  ['pdf', 'split', 'Split PDF', 'Every page, or the ranges you pick', 'PDF'],
+  ['pdf', 'extract', 'Keep pages', 'Pull out just the pages you need', 'PDF'],
+  ['pdf', 'delete', 'Remove pages', "Drop the pages you don't want", 'PDF'],
+  ['pdf', 'rotate', 'Rotate', 'Turn sideways pages upright', 'PDF'],
+  ['pdf', 'to-images', 'PDF to images', 'Every page as a PNG or JPG', 'PDF'],
+  ['pdf', 'pdf-text', 'Copy text', 'Text out of a PDF, no AI needed', 'PDF'],
+  ['img', 'img-compress', 'Compress images', 'Fit an upload limit, keep it sharp', 'JPG · PNG · HEIC'],
+  ['img', 'from-images', 'Images to PDF', 'Photos and scans into one PDF', 'JPG · PNG · HEIC'],
+  ['conv', 'convert', 'Convert anything', 'Images, audio, video, Word, Excel', 'Any file'],
+  ['ai', 'summary', 'Summarise', 'The gist of a long document', 'PDF · text · image'],
+  ['ai', 'points', 'Key points', 'The bullet points worth knowing', 'PDF · text'],
+  ['ai', 'ocr', 'Read text', 'Type out a scan or a photo', 'PDF · image'],
+  ['ai', 'quiz', 'Practice questions', 'Test yourself on it', 'PDF · text'],
+];
+const CATS = [['all', 'All tools'], ['pdf', 'PDF'], ['img', 'Images'], ['conv', 'Convert'], ['ai', 'AI']];
+const CAT_C = {pdf: 'pdf', img: 'conv', conv: 'office', ai: 'ai'};
+let gridCat = store.get('gridCat', 'all');
+function paintGrid(){
+  const noModel = S.modelsLoaded && !S.models.length;
+  $('#tiles').innerHTML = `<div class="cats" role="tablist" aria-label="Tool groups">${CATS.map(([k, l]) =>
+      `<button role="tab" class="cat" data-cat="${k}" aria-selected="${k === gridCat}">${l}</button>`).join('')}
+      <span class="sp"></span><button class="cat more" data-more="1" title="All tools (Ctrl K)">${ic('search', 14)}Search tools<kbd>Ctrl K</kbd></button></div>`
+    + `<div class="grid">${GRID.filter(([c]) => gridCat === 'all' || c === gridCat).map(([c, id, t, d, f], i) =>
+      `<button class="tile tcard" data-t="${id}" style="--i:${i}"><span class="d c-${CAT_C[c]}">${ic(ACT(id).icon, 20)}</span>`
+      + `<span class="tx"><b>${t}</b><small>${d}</small><span class="tfmt">${c === 'ai' && noModel ? 'Needs a model' : f}</span></span></button>`).join('')}</div>`;
+  $$('#tiles .cat').forEach(b => b.onclick = () => { if (b.dataset.more) return openPal(); gridCat = b.dataset.cat; store.set('gridCat', gridCat); paintGrid(); });
+  $$('#tiles .tcard').forEach(b => b.onclick = () => startTool(b.dataset.t));
+}
+// soft light that follows the pointer across a card
+$('#tiles').addEventListener('pointermove', e => { const c = e.target.closest('.tcard'); if (!c) return;
+  const r = c.getBoundingClientRect(); c.style.setProperty('--mx', (e.clientX - r.left) + 'px'); c.style.setProperty('--my', (e.clientY - r.top) + 'px'); });
+paintGrid();
 function startTool(id){
   const a = ACT(id);
-  if (a.write){ $('#input').focus(); return; }
+  if (a.write){ $('#input').focus({preventScroll:true}); return; }
   if (files.length && a.when()) return choose(a);
   files = []; paintDock(); pending = id; presetTo = null; picker.accept = a.accept || ''; picker.click();
 }
@@ -538,16 +570,17 @@ function paintDock(){
 function paintEmpty(){
   const noModels = S.modelsLoaded && !S.models.length;
   $('#onboard').hidden = !noModels;
+  if ($('#tiles').dataset.nm !== String(noModels)){ $('#tiles').dataset.nm = String(noModels); paintGrid(); }
   const nm = (S.profile.call || S.profile.name || '').trim().split(/\s+/)[0];
   const hr = new Date().getHours(), part = hr < 5 ? 'Hello' : hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
   $('#greet').textContent = files.length ? (files.length === 1 ? 'What should I do with this file?' : 'What should I do with these files?') : nm ? `${part}, ${nm}` : 'What can I help with?';
   const chips = files.length
     ? [['Summarise this', () => run(ACT('summary'))], ['Key points', () => doc1() ? run(ACT('points')) : ask('List the key points of this.', 'Key points')],
-       ['What dates and deadlines are in it?', () => ask('List every date, deadline and amount mentioned, with what each one is for.')], ['Ask a question about it', () => $('#input').focus()]]
+       ['What dates and deadlines are in it?', () => ask('List every date, deadline and amount mentioned, with what each one is for.')], ['Ask a question about it', () => $('#input').focus({preventScroll:true})]]
     : [['Explain something simply', 'Explain this simply, like I am new to it: '], ['Help me write an email', 'Help me write a short, friendly email to '],
        ['Brainstorm ideas', 'Give me 10 ideas for '], ['Plan my week', 'Help me plan my week. Here is what I have on: ']];
   $('#chips').innerHTML = noModels ? '' : chips.map(([l], i) => `<button class="chip" data-c="${i}">${esc(l)}</button>`).join('');
-  $$('#chips .chip').forEach(b => b.onclick = () => { const v = chips[+b.dataset.c][1]; if (typeof v === 'function') v(); else { $('#input').value = v; grow(); $('#input').focus(); paintDock(); } });
+  $$('#chips .chip').forEach(b => b.onclick = () => { const v = chips[+b.dataset.c][1]; if (typeof v === 'function') v(); else { $('#input').value = v; grow(); $('#input').focus({preventScroll:true}); paintDock(); } });
 }
 
 /* ===================== parameters ===================== */
@@ -602,11 +635,12 @@ function choose(a){
 
 /* ===================== thread rendering ===================== */
 const scrollEl = $('#scroll');
+const homeView = () => $('#stage').classList.contains('empty');  // home reads top-down; only chats stick to the bottom
 const atBottom = () => scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 80;
 function toBottom(){ scrollEl.scrollTop = scrollEl.scrollHeight; S.stick = true; $('#tobottom').hidden = true; }
 scrollEl.addEventListener('scroll', () => {
   S.stick = atBottom();
-  $('#tobottom').hidden = S.stick || scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 300;
+  $('#tobottom').hidden = S.stick || homeView() || scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 300;
 }, {passive:true});
 $('#tobottom').onclick = toBottom;
 
@@ -759,7 +793,7 @@ function renderThread(){
   const N = 40, start = Math.max(0, msgs.length - N), frag = document.createDocumentFragment();
   for (let i = start; i < msgs.length; i++) frag.appendChild(msgEl(msgs[i]));
   th.appendChild(frag); markLast();
-  toBottom();
+  if (msgs.length) toBottom(); else { scrollEl.scrollTop = 0; $('#tobottom').hidden = true; }  // home starts at the top
   let end = start;
   const more = () => { // older messages are added above, a chunk at a time, without moving the view
     if (gen !== S.gen || end <= 0) return;
@@ -801,7 +835,7 @@ function repaint(m){
   if (S.stick) scrollEl.scrollTop = scrollEl.scrollHeight;
 }
 // keep the newest message in view when the dock grows (attached file chips) or the last answer gains its buttons
-const stickRO = new ResizeObserver(() => { if (S.stick) scrollEl.scrollTop = scrollEl.scrollHeight; }); ['#dock', '#thread'].forEach(s => stickRO.observe($(s)));
+const stickRO = new ResizeObserver(() => { if (S.stick && !homeView()) scrollEl.scrollTop = scrollEl.scrollHeight; }); ['#dock', '#thread'].forEach(s => stickRO.observe($(s)));
 const dirty = new Set(); let raf = 0;
 function schedule(m){ dirty.add(m); if (!raf) raf = requestAnimationFrame(() => { raf = 0; const d = [...dirty]; dirty.clear(); d.forEach(repaint); }); }
 
@@ -950,11 +984,11 @@ async function regenerate(m, opt = {}){
 function startEdit(m){
   if (liveHere()) return;
   S.editing = m.id; $('#editing').hidden = false;
-  $('#input').value = m.content; grow(); paintDock(); $('#input').focus();
+  $('#input').value = m.content; grow(); paintDock(); $('#input').focus({preventScroll:true});
   $('#input').setSelectionRange($('#input').value.length, $('#input').value.length);
 }
 function cancelEdit(){ S.editing = null; $('#editing').hidden = true; }
-$('#editcancel').onclick = () => { cancelEdit(); $('#input').value = ''; grow(); paintDock(); $('#input').focus(); };
+$('#editcancel').onclick = () => { cancelEdit(); $('#input').value = ''; grow(); paintDock(); $('#input').focus({preventScroll:true}); };
 
 /* ===================== run actions ===================== */
 async function run(a, v){
@@ -997,21 +1031,34 @@ async function runFile(a, v){
       else if (s.error) throw new Error(s.error);
       else Object.assign(item.meta, {state:'done', title: s.path.split(/[\\/]/).pop(), size: d.size, info: d.info, path: s.path, subText:''});
     } else {
-      const blob = await r.blob(), nm = (r.headers.get('Content-Disposition') || '').match(/filename="(.+?)"/)?.[1] || 'result';
+      const blob = await r.blob(), nm = dispositionName(r.headers.get('Content-Disposition') || '');
       const l = Object.assign(document.createElement('a'), {href: URL.createObjectURL(blob), download: nm}); document.body.appendChild(l); l.click(); l.remove();
       Object.assign(item.meta, {state:'done', title: nm, size: blob.size, info: r.headers.get('X-Info') || '', subText:''});
     }
   }catch(e){ Object.assign(item.meta, {state:'fail', title: e.message, subText:''}); }
   done();
 }
+function dispositionName(cd){  // exact UTF-8 name (filename*) first, then the ASCII fallback
+  let n = '';
+  const u = cd.match(/(?:^|;)\s*filename\*=UTF-8''([^;]+)/);
+  if (u){ try{ n = decodeURIComponent(u[1]); }catch{} }
+  if (!n) n = cd.match(/(?:^|;)\s*filename="([^"]*)"/)?.[1] || '';
+  n = n.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\\/:*?"<>|]/g, '_').replace(/[ .]+$/, '').replace(/^ +/, '');
+  return n.startsWith('.') ? 'result' + n : (n || 'result');
+}
 function subline(size, info){
   let j = null; try{ j = info && String(info).trim().startsWith('{') ? JSON.parse(info) : null; }catch{}
   if (!j || !j.before) return kb(size);
   const before = +j.before || 0, after = +j.after || 0, target = +j.target || 0;
   const pct = Math.max(0, Math.round(100 - after * 100 / before));
-  const hit = target ? (after <= target ? `<span class="save">under ${niceSize(target)}</span>` : `<span class="miss">couldn't get under ${niceSize(target)}, this is the smallest</span>`) : '';
+  const each = +j.each || 0, missed = target && (/smallest/.test(j.note || '') || (!each && after > target));
+  // a missed target leads (red), so "% smaller" can't read as "it hit the size"
+  const hit = !target ? '' : missed
+    ? `<span class="miss">${each ? `some files couldn't get under ${niceSize(target)} each` : `couldn't get under ${niceSize(target)}`}, this is the smallest</span>`
+    : `<span class="save">${each ? `each under ${niceSize(target)}` : `under ${niceSize(target)}`}</span>`;
+  const gain = pct > 0 ? `<span class="save">${pct}% smaller</span>` : (missed ? '' : `<span class="miss">${esc(j.note || 'already as small as it gets')}</span>`);
   return `<div class="sz"><span>${niceSize(before)}</span><span class="arrow">${ic('arrow', 14)}</span><b>${niceSize(after)}</b>`
-    + (pct > 0 ? `<span class="save">${pct}% smaller</span>` : `<span class="miss">${esc(j.note || 'already as small as it gets')}</span>`) + hit + `</div>`
+    + (missed ? hit + gain : gain + hit) + `</div>`
     + `<div class="bar"><i style="width:${Math.max(3, 100 - pct)}%"></i></div>`;
 }
 async function saveText(name, text){
@@ -1033,7 +1080,7 @@ $('#input').onkeydown = e => {
 $('#send').onclick = () => liveHere() ? stopCurrent() : submit();
 async function submit(){
   const t = typed(); if (!t || liveHere()) return;
-  $('#input').value = ''; grow(); paintDock(); $('#input').focus();
+  $('#input').value = ''; grow(); paintDock(); $('#input').focus({preventScroll:true});
   if (S.editing && S.conv){
     const id = S.editing; cancelEdit();
     const i = S.conv.messages.findIndex(m => m.id === id);
@@ -1094,7 +1141,7 @@ $('#palq').onkeydown = e => {
   if (e.key === 'ArrowDown'){ pi = Math.min(pi + 1, pitems.length - 1); listPal(); e.preventDefault(); }
   if (e.key === 'ArrowUp'){ pi = Math.max(pi - 1, 0); listPal(); e.preventDefault(); }
   if (e.key === 'Enter') pickPal(pi);
-  if (e.key === 'Escape'){ e.stopPropagation(); closePal(); $('#input').focus(); }
+  if (e.key === 'Escape'){ e.stopPropagation(); closePal(); $('#input').focus({preventScroll:true}); }
 };
 $('#scrim').onclick = () => { closePal(); closeSheet(); };
 $('#b-search').onclick = openPal;
@@ -1124,7 +1171,7 @@ addEventListener('keydown', e => {
     if (!$('#picker').hidden){ closePicker(); return; }
     if ($('#pal').classList.contains('on') || $('#sheet').classList.contains('on')){ closePal(); closeSheet(); return; }
     if (!$('#param').hidden){ closeParam(); return; }
-    if (liveHere()){ stopCurrent(); $('#input').focus(); return; }
+    if (liveHere()){ stopCurrent(); $('#input').focus({preventScroll:true}); return; }
     if (S.editing){ $('#editcancel').click(); return; }
     closeDrawer();
   }
